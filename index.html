@@ -347,6 +347,8 @@
   .fl-row.done .fl-task{color:var(--figure);text-decoration:line-through}
   .fl-star{flex:0 0 auto;font-size:10px;font-weight:700;color:var(--shu);border:1px solid var(--shu);border-radius:4px;padding:0 5px}
   .fl-due{flex:0 0 auto;font-family:var(--font-mono);font-size:11.5px;color:var(--figure)}
+  .fl-amt{flex:0 0 auto;font-family:var(--font-mono);font-size:11.5px;color:var(--ink)}
+  .fl-amt.none{font-family:inherit;font-size:10.5px;color:var(--figure)}
   .fl-cli{display:flex;align-items:center;gap:7px;margin:14px 2px 4px;font-family:var(--font-disp);font-weight:700;font-size:13.5px;color:var(--ink)}
   .fl-cli .code{font-size:11px;color:var(--figure)}
   .fl-row.set{padding:6px 4px;border-bottom:1px solid var(--rule)}
@@ -924,7 +926,7 @@
 
 /* 公開版が古いままかを、その場で判別するための版数。
    index.html を差し替えるたびに必ず更新すること（日付＋a,b,c…） */
-const APP_VER = "2026-09-08c";
+const APP_VER = "2026-10-02a";
 const STORE_KEY = "timeTracker.v1";
 const VIEW_START_H = 6;    // タイムライン表示開始
 const VIEW_END_H   = 22;   // 表示終了
@@ -1825,15 +1827,19 @@ function lastVisit(clientId, beforeMs){
 }
 
 /* 今月の申告セクション（ブリーフ内）。チェックで消える。★は重要（朱） */
-function filingHTML(filings){
+function filingHTML(filings, clientId){
   if(!filings||!filings.length) return "";
   const open=filings.filter(f=>!f.done).length;
-  const rows=filings.map(f=>`<div class="fl-row${f.done?" done":""}" data-fid="${f.id}">
+  const rows=filings.map(f=>{
+    const amt=chukanAmountText(clientId, f);
+    return `<div class="fl-row${f.done?" done":""}" data-fid="${f.id}">
       <span class="fl-box">${f.done?"✓":""}</span>
       <span class="fl-task">${esc(f.task)}</span>
       ${f.star&&!f.done?`<span class="fl-star">重要</span>`:""}
+      ${amt?`<span class="fl-amt${amt==="金額未登録"?" none":""}">${esc(amt)}</span>`:""}
       ${f.due?`<span class="fl-due">${esc(f.due)}</span>`:""}
-    </div>`).join("");
+    </div>`;
+  }).join("");
   return `<div class="brief-fl"><div class="fl-h">今月の申告${open?` <span class="fl-n">残${open}</span>`:` <span class="fl-done-all">完了</span>`}</div>${rows}</div>`;
 }
 
@@ -1950,7 +1956,7 @@ function renderBrief(){
       <button class="notes" id="briefNotes" title="この顧問先の過去メモを検索して読む">メモ</button>
       <button class="hist" id="briefMat">報告材料</button>
       <button class="hist" id="briefHist">履歴</button>
-    </div>`+fyHTML+prevHTML+filingHTML(filings)+
+    </div>`+fyHTML+prevHTML+filingHTML(filings, run.clientId)+
     rows.map(r=>`<div class="brief-row" data-ms="${r.ms}">
       <span class="brief-k ${r.k}">${r.label}</span>
       <span class="brief-t">${esc(r.text)}</span>
@@ -3204,6 +3210,34 @@ function filingsFor(clientId, ym){
   return (state.filings&&state.filings[clientId]||[]).filter(f=>f.ym===ym);
 }
 function openFilingsFor(clientId, ym){ return filingsFor(clientId,ym).filter(f=>!f.done); }
+
+/* ------------------------------------------------------------
+   中間の行に金額を添える（2026-10-02a）
+   金額の正本は c.chukan.rows ひとつ（→設計メモ §1）。filings 側には持たせない。
+   見せるときだけ、期限（dueISO）で c.chukan.rows を引いて添える。
+   引けなければ金額は出さず「金額未登録」と書く。
+   添字で覚えると登録し直したときに黙って別の額を出すので、毎回引き直す。
+   一致が2件あるときも出さない（どちらか分からないまま出すほうが悪い）。→ 2-5・2-12・2-13
+------------------------------------------------------------ */
+function isChukanFiling(f){ return !!f && /中間/.test(f.task||""); }
+/* 登録シートができる前の行は、task 名そのものに金額を書き込んである
+   （例：「消費税中間 第2期 1,234,500円」）。その行に「金額未登録」を
+   足すと嘘になるので、何も足さない。 */
+function taskHasAmount(f){ return /[0-9][0-9,]*\s*円/.test((f&&f.task)||""); }
+function chukanAmountFor(clientId, f){
+  if(!isChukanFiling(f) || !f.dueISO) return null;
+  const ch=chukanOf(getClient(clientId));
+  if(!ch || !Array.isArray(ch.rows)) return null;
+  const hit=ch.rows.filter(r=>r && r.due===f.dueISO);
+  if(hit.length!==1) return null;                 // 0件＝未登録／2件以上＝一意に決まらない
+  const a=hit[0].amount;
+  return (typeof a==="number" && isFinite(a)) ? a : null;
+}
+function chukanAmountText(clientId, f){
+  if(!isChukanFiling(f) || taskHasAmount(f)) return "";
+  const a=chukanAmountFor(clientId, f);
+  return a==null ? "金額未登録" : a.toLocaleString("ja-JP")+"円";
+}
 function allOpenFilings(ym){
   ym=ym||currentYM(); let n=0, star=0;
   for(const cid of Object.keys(state.filings||{}))
@@ -4065,7 +4099,10 @@ function buildAuditMaterial(clientId, s, e, label){
   const fl=filingsFor(clientId);
   if(fl.length){
     L.push("## 今月の申告");
-    for(const f of fl) L.push(`- [${f.done?"x":" "}] ${f.task}${f.due?`（期限 ${f.due}）`:""}${f.star?" ★":""}`);
+    for(const f of fl){
+      const amt=chukanAmountText(clientId, f);
+      L.push(`- [${f.done?"x":" "}] ${f.task}${amt?`（${amt}）`:""}${f.due?`（期限 ${f.due}）`:""}${f.star?" ★":""}`);
+    }
     L.push("");
   }
 
@@ -4257,10 +4294,12 @@ function filingsPaneRender(){
       listHTML+=`<div class="fl-cli"><span class="dot" style="background:${g.c.color}"></span>
         <span class="code mono">${esc(g.c.code)}</span><span class="nm">${esc(g.c.name)}</span></div>`;
       for(const f of g.list){
+        const amt=chukanAmountText(g.c.id, f);
         listHTML+=`<div class="fl-row set${f.done?" done":""}" data-cid="${g.c.id}" data-fid="${f.id}">
           <span class="fl-box">${f.done?"✓":""}</span>
           <span class="fl-task">${esc(f.task)}</span>
           ${f.star&&!f.done?`<span class="fl-star">重要</span>`:""}
+          ${amt?`<span class="fl-amt${amt==="金額未登録"?" none":""}">${esc(amt)}</span>`:""}
           ${f.due?`<span class="fl-due">${esc(f.due)}</span>`:""}</div>`;
       }
     }
