@@ -694,6 +694,35 @@
   .fs-row .lk{margin-left:auto;color:var(--figure);text-decoration:underline;padding:4px 2px}
   .fs-row .lk:hover{color:var(--ink)}
 
+
+  /* ---------- 保存失敗バー（起動直後に出す） ---------- */
+  .failbar[hidden]{display:none}
+  .failbar{position:fixed;left:12px;right:12px;top:calc(var(--hdr-h,60px) + 8px);z-index:67;
+    display:flex;align-items:center;gap:10px;padding:10px 10px 10px 14px;
+    background:#FBEAE5;border:1px solid #C9533A;border-radius:12px;box-shadow:var(--shadow)}
+  .failbar .fb-txt{flex:1;font-size:12.5px;color:#7A2A18;font-weight:600;line-height:1.5}
+  .failbar .fb-go{padding:8px 13px;border-radius:9px;background:#9E3520;color:#fff;font-weight:700;font-size:12.5px;flex:0 0 auto}
+  .failbar .fb-x{width:30px;height:30px;border-radius:8px;color:#9E3520;font-size:18px;flex:0 0 auto}
+  @media(min-width:720px){.failbar{left:auto;right:16px;width:560px}}
+  /* ---------- 年調ボード ---------- */
+  .nc-wrap{overflow-x:auto}
+  .nc-tbl th{font-size:10.5px;white-space:nowrap}
+  .nc-tbl th.nc-g{border-bottom:1px solid var(--rule);color:var(--ink-soft)}
+  .nc-tbl td{vertical-align:top;min-width:52px}
+  .nc-due{display:block;font-family:var(--font-mono);font-size:9.5px;color:var(--figure);font-weight:400}
+  .nc-cell{width:100%;min-width:50px;height:24px;border-radius:6px;border:1px solid var(--rule-strong);background:var(--paper);
+    font-size:10.5px;font-weight:700;color:var(--figure);cursor:pointer;line-height:1;white-space:nowrap;overflow:hidden;padding:0 3px}
+  .nc-cell.on{background:#2E7D6B;border-color:#2E7D6B;color:#fff}
+  .nc-cell.doing{background:var(--shu-soft);border-color:var(--shu);color:var(--shu)}
+  .nc-cell.na{background:repeating-linear-gradient(135deg,var(--paper-2) 0 4px,var(--paper) 4px 8px);color:var(--figure);font-weight:400}
+  .nc-cell.gate{border-style:dashed;color:var(--figure);font-weight:400}
+  .nc-cell.hot{border-color:var(--shu);color:var(--shu)}
+  .nc-cell.over{border-color:var(--shu);border-width:2px;color:var(--shu)}
+  .nc-cell.over2{border-color:#9E3520;border-width:2px;color:#9E3520;background:rgba(220,74,46,.10)}
+  .nc-prev{display:block;font-family:var(--font-mono);font-size:9.5px;color:var(--figure);text-align:center;margin-top:1px;white-space:nowrap}
+  .nc-tgs{display:flex;flex-wrap:wrap;gap:8px 14px}
+  .nc-tg{display:flex;align-items:center;gap:6px;font-size:12px}
+  .nc-tg input{padding:3px 6px;border:1px solid var(--rule-strong);border-radius:7px;background:var(--paper);font-size:12px}
   /* ---------- 自動保存バナー ---------- */
   .banner[hidden]{display:none}
   .banner{
@@ -909,6 +938,12 @@
 
 <div class="toast" id="toast"></div>
 
+<div class="failbar" id="failBar" hidden>
+  <span class="fb-txt" id="fbTxt"></span>
+  <button class="fb-go" id="fbGo">保存先を選び直す</button>
+  <button class="fb-x" id="fbX" aria-label="閉じる">×</button>
+</div>
+
 <div class="banner" id="banner" hidden>
   <span class="bn-txt" id="bnTxt"></span>
   <button class="bn-go" id="bnGo">保存</button>
@@ -926,7 +961,7 @@
 
 /* 公開版が古いままかを、その場で判別するための版数。
    index.html を差し替えるたびに必ず更新すること（日付＋a,b,c…） */
-const APP_VER = "2026-10-02a";
+const APP_VER = "2026-12-10a";
 const STORE_KEY = "timeTracker.v1";
 const VIEW_START_H = 6;    // タイムライン表示開始
 const VIEW_END_H   = 22;   // 表示終了
@@ -968,6 +1003,7 @@ function defaultState(){
     resaveDays:{}, // {"YYYY-MM-DD": true} … 保存後に修正され、再保存待ちの日（期限なし）
     filings:{}, // {clientId: [{id, ym:"YYYY-MM", task, due, star, done}]} … 月次申告チェック取込
     closings:{}, // {"clientId|YYYY-MM"(期末): {a:0|1|2, …}} … 決算工程の手動状態
+    nencho:{}, // {"YYYY"(年分): {members:[clientId], cells:{"clientId|工程":{d,m,na}}, due:{…}, target:{工程:日付}}} … 年調関連の進捗
     lastBackup:"" // "YYYY-MM-DD" … Obsidianへ state を自動バックアップした日
   };
 }
@@ -984,6 +1020,7 @@ function load(){
     if(!s.resaveDays) s.resaveDays={};
     if(!s.filings) s.filings={};
     if(!s.closings) s.closings={};
+    if(!s.nencho || typeof s.nencho!=="object") s.nencho={};
     if(typeof s.lastBackup!=="string") s.lastBackup="";
     return s;
   }catch(e){ return defaultState(); }
@@ -2355,12 +2392,14 @@ async function autoSaveYesterday(){
   if(!dir) return;                                      // 保存先未設定なら何もしない（初回は手動保存で設定）
   let perm="prompt"; try{ perm=await dir.queryPermission({mode:"readwrite"}); }catch(e){}
   if(perm==="granted"){                                 // 許可が残っていれば完全自動
-    let n=0; const done=[];
-    for(const k of days){ try{ await writeReportToDir(dir,dayFromKey(k)); state.savedDays[k]=true; if(state.resaveDays) delete state.resaveDays[k]; n++; done.push(k); }catch(e){} }
+    let n=0; const done=[], failed=[];
+    for(const k of days){ try{ await writeReportToDir(dir,dayFromKey(k)); state.savedDays[k]=true; if(state.resaveDays) delete state.resaveDays[k]; n++; done.push(k); }catch(e){ failed.push(k); } }
     if(n){ save(); toast(n>1?`未保存の日報を${n}日分保存しました（${fmtDayList(done)}）`:`${fmtDayList(done)} の日報を保存しました`); }
+    return failed;                                      // 書けなかった日（起動時の失敗バーが名指しする）
   }else{
     showSaveBanner(days, dir);                          // 許可にタップが要る → 1タップ保存を促す
   }
+  return [];
 }
 function dayFromKey(k){ const [y,mo,da]=k.split("-").map(Number); return new Date(y,mo-1,da); }
 function fmtDayList(days){
@@ -2398,6 +2437,62 @@ function showSaveBanner(days, dir){
     }
   };
   document.getElementById("bnX").onclick=()=>{ b.hidden=true; bannerPending=null; };
+}
+
+/* ============================================================
+   保存失敗を起動直後に名指しする（2026-12-10a・設計メモ2-12の末尾／7.の17）
+   2026-11〜12、保存先のフォルダが消えて日報とバックアップが26日止まったのに、
+   画面には何も出なかった。失敗は「見に行けば分かる場所」ではなく、次に必ず見る場所に出す。
+   ・日報：許可ありの自動保存で、書けなかった日を名指しする
+   ・バックアップ：書き込みで例外が出たら、最後に成功した日と何日前かを名指しする
+   ・成功するまで毎回出る（失敗した日は未保存のまま残り、起動のたびに書き直しを試みるため）
+============================================================ */
+function lastSavedReportDay(){
+  const ks=Object.keys(state.savedDays||{}).filter(k=>state.savedDays[k]).sort();
+  return ks.length?ks[ks.length-1]:"";
+}
+function saveHealthText(reportFailed, bkFailed){
+  const parts=[];
+  if(reportFailed && reportFailed.length){
+    const last=lastSavedReportDay();
+    parts.push(`日報を保存できませんでした（${fmtDayList(reportFailed)}）。最後に保存できた日報は ${last?ncMD(last):"なし"}。`);
+  }
+  if(bkFailed){
+    const age=backupAgeDays();
+    parts.push(`自動バックアップに失敗しました。最後に成功したのは ${state.lastBackup?state.lastBackup+(age?`（${age}日前）`:""):"一度もありません"}。`);
+  }
+  if(!parts.length) return "";
+  return parts.join(" ")+" 保存先のフォルダが移動・削除された可能性があります。保存先を選び直してください。";
+}
+function showFailBar(reportFailed, bkFailed){
+  const b=document.getElementById("failBar"); if(!b) return;
+  const t=saveHealthText(reportFailed, bkFailed);
+  if(!t){ b.hidden=true; return; }
+  document.getElementById("fbTxt").textContent="⚠ "+t;
+  b.hidden=false;
+  const go=document.getElementById("fbGo");
+  go.disabled=false;
+  go.onclick=async()=>{
+    go.disabled=true;
+    const dir=await pickVaultDir();
+    if(!dir){ go.disabled=false; return; }
+    if(!(await ensurePermission(dir))){ toast("フォルダへの書き込みが許可されませんでした"); go.disabled=false; return; }
+    const days=unsavedPastDays(); const failed=[];
+    for(const k of days){ try{ await writeReportToDir(dir,dayFromKey(k)); state.savedDays[k]=true; if(state.resaveDays) delete state.resaveDays[k]; }catch(e){ failed.push(k); } }
+    let bkOK=true;
+    try{ await writeStateBackup(dir); state.lastBackup=dateKey(new Date()); backupFailed=false; }catch(e){ bkOK=false; backupFailed=true; }
+    save();
+    if(!failed.length && bkOK){ b.hidden=true; toast(`保存先を変えました（日報${days.length}日分・バックアップ）`); }
+    else showFailBar(failed, !bkOK);
+  };
+  document.getElementById("fbX").onclick=()=>{ b.hidden=true; };   // 閉じても次の起動でまた出る
+}
+async function startupSaves(skipReports){
+  let failed=[];
+  try{ if(!skipReports) failed=(await autoSaveYesterday())||[]; }catch(e){}
+  try{ await autoBackupState(); }catch(e){}
+  showFailBar(failed, backupFailed);
+  return {failed, backupFailed};
 }
 document.getElementById("expBtnH").onclick=openExport;
 
@@ -2693,6 +2788,309 @@ function closingSetupHTML(){
   return h+`</div></details>`;
 }
 
+/* ============================================================
+   年末調整関連の進捗（2026-12-10a）
+   ・期は「年分」（令和8年分＝2026）。10月〜翌9月をその年分として扱う
+   ・工程は担当先管理表（Excel）の列に、準備と最終提出の分け方を足したもの
+   ・マスは「日付（済んだ日）・メモ・対象外・空欄」の4つ。
+     空欄は「未確認」であって「対象外」ではない（設計メモ2-5。空欄を対象外と読むと取りこぼす）
+   ・前年は翌年に書き写さない。前年分の記録をそのまま隣に見せる
+   ・期限は2本持つ。法定期限（機械計算）と自分の締切（人が決める・先ごとに変えられる）
+============================================================ */
+const NC_STAGES=[
+  {k:"n1", g:"年末調整", label:"書類準備（扶養・基礎・保険料）", short:"書類準備"},
+  {k:"n2", g:"年末調整", label:"支給データ",   short:"支給"},
+  {k:"n3", g:"年末調整", label:"年調データ",   short:"年調"},
+  {k:"n4", g:"年末調整", label:"結果提供",     short:"結果提供"},
+  {k:"g1", g:"源泉",     label:"源泉徴収票",   short:"徴収票", gate:"nc"},
+  {k:"g2", g:"源泉",     label:"源泉納付（納期の特例）", short:"納付", gate:"nc", legal:20, target:15},
+  {k:"h1", g:"法定調書", label:"支払調書の作成", short:"支払調書"},
+  {k:"h2", g:"法定調書", label:"合計表・提出", short:"提出", gate:"nc", legal:31, target:22},
+  {k:"k1", g:"給与支払報告書", label:"提出", short:"提出", gate:"nc", legal:31, target:22},
+  {k:"s1", g:"償却資産", label:"作成（11月監査の状態）", short:"作成"},
+  {k:"s2", g:"償却資産", label:"12月取得の確認（10万円以上）", short:"12月確認", gate:"s1"},
+  {k:"s3", g:"償却資産", label:"申告",         short:"申告", gate:"s2", legal:31, target:22},
+  {k:"b1", g:"請求書",   label:"請求書",       short:"請求"}
+];
+const NC_NENCHO=["n1","n2","n3","n4"];          // ここが全部済む（または対象外）まで最終提出はできない
+function ncStage(k){ return NC_STAGES.find(s=>s.k===k)||null; }
+/* いまの年分。10月以降は今年、9月までは前年 */
+function ncYearOf(base){ const d=base||new Date(); return d.getMonth()>=9 ? d.getFullYear() : d.getFullYear()-1; }
+function ncState(){ return state.nencho||(state.nencho={}); }
+function ncYearData(y, create){
+  const all=ncState(); const k=String(y);
+  if(!all[k]){ if(!create) return null; all[k]={members:[], cells:{}, due:{}, target:{}}; }
+  const o=all[k];
+  if(!Array.isArray(o.members)) o.members=[];
+  if(!o.cells) o.cells={}; if(!o.due) o.due={}; if(!o.target) o.target={};
+  return o;
+}
+function ncCell(y,cid,k){ const o=ncYearData(y,false); return (o&&o.cells[cid+"|"+k])||null; }
+function ncIsDone(v){ return !!(v && v.d); }
+function ncIsNA(v){ return !!(v && v.na && !v.d); }
+function ncIsSettled(v){ return ncIsDone(v)||ncIsNA(v); }
+/* 法定期限：翌年1月の所定日を、休日（土日・祝日・12/29〜1/3）なら翌開庁日へ（国通法10②） */
+function ncLegalDue(y,k){
+  const st=ncStage(k); if(!st||!st.legal) return null;
+  return dateKey(shiftDue(new Date(y+1,0,st.legal)));
+}
+/* 締切は前倒しに倒す（休日なら直前の平日） */
+function ncPrevOpenDay(d){ const x=new Date(d.getFullYear(),d.getMonth(),d.getDate()); let g=0; while(isClosedDay(x)&&g++<20) x.setDate(x.getDate()-1); return x; }
+function ncDefaultTarget(y,k){
+  const st=ncStage(k); if(!st||!st.target) return null;
+  return dateKey(ncPrevOpenDay(new Date(y+1,0,st.target)));
+}
+/* 自分の締切：その先だけの締切 → その年分の締切 → 既定、の順 */
+function ncTarget(y,cid,k){
+  const st=ncStage(k); if(!st||!st.target) return null;
+  const o=ncYearData(y,false);
+  return (o&&o.due[cid+"|"+k]) || (o&&o.target[k]) || ncDefaultTarget(y,k);
+}
+/* 前工程が済んでいるか。年調4工程は対象外も「済」とみなす */
+function ncGateOpen(y,cid,st){
+  if(!st.gate) return true;
+  if(st.gate==="nc") return NC_NENCHO.every(k=>ncIsSettled(ncCell(y,cid,k)));
+  return ncIsSettled(ncCell(y,cid,st.gate));
+}
+function ncDaysLeft(iso, base){
+  if(!iso) return null;
+  return Math.round((dayFromKey(iso).getTime()-startOfDay(base||new Date()).getTime())/86400000);
+}
+/* 1マスの状態を1か所で決める（画面・件数・テストが同じものを読む） */
+function ncCellStatus(y,cid,k,base){
+  const st=ncStage(k); const v=ncCell(y,cid,k);
+  if(ncIsDone(v)) return {s:"done"};
+  if(ncIsNA(v))   return {s:"na"};
+  const gate=!ncGateOpen(y,cid,st);
+  const r={s: v&&v.m ? "memo" : "blank", gate};
+  if(st.target){
+    r.target=ncTarget(y,cid,k); r.legal=ncLegalDue(y,k);
+    r.left=ncDaysLeft(r.target,base); r.legalLeft=ncDaysLeft(r.legal,base);
+    r.over = r.legalLeft<0 ? "legal" : (r.left<0 ? "target" : "");
+  }
+  return r;
+}
+function ncMD(iso){ const m=/^\d{4}-(\d{2})-(\d{2})$/.exec(iso||""); return m?`${+m[1]}/${+m[2]}`:""; }
+function ncRowSettled(y,cid){
+  let any=false;
+  for(const st of NC_STAGES){ const v=ncCell(y,cid,st.k); if(!ncIsSettled(v)) return false; if(ncIsDone(v)) any=true; }
+  return any;
+}
+function ncMembers(y){
+  const o=ncYearData(y,false); if(!o) return [];
+  return o.members.map(id=>getClient(id)).filter(c=>c&&c.kind==="client")
+    .sort((a,b)=>String(a.code).localeCompare(String(b.code),"ja",{numeric:true}));
+}
+function ncCellHTML(y,c,st,base){
+  const key=c.id+"|"+st.k;
+  const v=ncCell(y,c.id,st.k)||{};
+  const r=ncCellStatus(y,c.id,st.k,base);
+  const p=ncCell(y-1,c.id,st.k);
+  let cls="", txt="—";
+  if(r.s==="done"){ cls="on"; txt=ncMD(v.d); }
+  else if(r.s==="na"){ cls="na"; txt="対象外"; }
+  else{
+    if(r.s==="memo"){ cls="doing"; txt=v.m.replace(/\s+/g," ").slice(0,5); }
+    if(r.gate && r.s==="blank"){ cls="gate"; txt=st.gate==="nc"?"年調待ち":"待ち"; }
+    if(st.target){
+      if(r.over==="legal"){ cls+=" over2"; if(r.s==="blank"&&!r.gate) txt=`${-r.legalLeft}日超過`; }
+      else if(r.over==="target"){ cls+=" over"; if(r.s==="blank"&&!r.gate) txt=`締切${-r.left}日過`; }
+      else if(r.left<=7){ cls+=" hot"; if(r.s==="blank"&&!r.gate) txt=`残${r.left}日`; }
+    }
+  }
+  const prev = p ? (p.d ? ncMD(p.d) : (p.na&&!p.d ? "－" : (p.m ? p.m.replace(/\s+/g," ").slice(0,6) : ""))) : "";
+  const tip=[c.code+" "+c.name, st.g+"："+st.label,
+    v.m?("メモ："+v.m):"", r.target?(`自分の締切 ${ncMD(r.target)}／法定期限 ${ncMD(r.legal)}`):"",
+    r.gate?"前工程が済んでいません":"",
+    p?("前年："+(p.d?p.d:(p.na&&!p.d?"対象外":""))+(p.m?(" "+p.m):"")):"前年の記録なし"].filter(Boolean).join("\n");
+  return `<td><button class="nc-cell ${cls.trim()}" data-cid="${c.id}" data-st="${st.k}" data-key="${key}" title="${esc(tip)}">${esc(txt)}</button>${prev?`<span class="nc-prev">前 ${esc(prev)}</span>`:""}</td>`;
+}
+function ncHeadHTML(y){
+  let g1=`<tr><th class="l" rowspan="2">顧問先</th>`, g2="<tr>";
+  let i=0;
+  while(i<NC_STAGES.length){
+    const g=NC_STAGES[i].g; let n=0; while(i+n<NC_STAGES.length && NC_STAGES[i+n].g===g) n++;
+    g1+=`<th class="nc-g" colspan="${n}">${esc(g)}</th>`; i+=n;
+  }
+  for(const st of NC_STAGES){
+    const due = st.target ? `<span class="nc-due">締${ncMD(ncYearData(y,false)&&ncYearData(y,false).target[st.k]||ncDefaultTarget(y,st.k))}・法${ncMD(ncLegalDue(y,st.k))}</span>` : "";
+    g2+=`<th title="${esc(st.label)}">${esc(st.short)}${due}</th>`;
+  }
+  return g1+`<th rowspan="2"></th></tr>`+g2+`</tr>`;
+}
+function ncSummary(y,base){
+  const ms=ncMembers(y);
+  let ncDone=0, overT=0, overL=0;
+  for(const c of ms){
+    if(NC_NENCHO.every(k=>ncIsSettled(ncCell(y,c.id,k)))) ncDone++;
+    for(const st of NC_STAGES){ if(!st.target) continue;
+      const r=ncCellStatus(y,c.id,st.k,base);
+      if(r.over==="legal") overL++; else if(r.over==="target") overT++; }
+  }
+  return {n:ms.length, ncDone, overT, overL};
+}
+/* 見せる時期：10月〜3月は常に。4月〜9月は、その年分に未完が残っているときだけ */
+function ncBoardVisible(base){
+  const d=base||new Date(); const y=ncYearOf(d);
+  const m=d.getMonth();
+  if(m>=9 || m<=2) return true;
+  return ncMembers(y).some(c=>!ncRowSettled(y,c.id));
+}
+function drawNenchoBoardHTML(base){
+  base=base||new Date();
+  if(!ncBoardVisible(base)) return "";
+  const y=ncYearOf(base);
+  const ms=ncMembers(y);
+  const wareki = y>=2019 ? `令和${y-2018}年分` : `${y}年分`;
+  let h=`<div class="cl-card nc-card"><div class="cl-h"><span class="t">年末調整・法定調書・償却資産（${wareki}）</span>`;
+  if(!ms.length){
+    h+=`</div><div class="hint" style="margin:2px">対象の顧問先がまだ選ばれていません。下の一覧で選ぶと、ここに進捗が出ます。</div>`;
+    return h+ncSetupHTML(y)+`</div>`;
+  }
+  const sm=ncSummary(y,base);
+  h+=`<span class="s">${sm.n}社 ・ 年調済 ${sm.ncDone}/${sm.n}${sm.overT?` ・ <b style="color:var(--shu)">締切超過 ${sm.overT}件</b>`:""}${sm.overL?` ・ <b style="color:#9E3520">法定期限超過 ${sm.overL}件</b>`:""} ・ 押すと日付・メモ・対象外を入れられます。空欄は「未確認」</span></div>`;
+  const live=ms.filter(c=>!ncRowSettled(y,c.id)), fin=ms.filter(c=>ncRowSettled(y,c.id));
+  const row=c=>`<tr><td class="l"><span class="cl-cli" data-cid="${c.id}"><span class="dot" style="background:${c.color}"></span>
+      <span class="nm">${esc((c.code?c.code+" ":"")+c.name)}</span></span></td>`+
+      NC_STAGES.map(st=>ncCellHTML(y,c,st,base)).join("")+`<td></td></tr>`;
+  h+=`<div class="nc-wrap"><table class="cl-tbl nc-tbl"><thead>${ncHeadHTML(y)}</thead><tbody>`;
+  h+= live.length ? live.map(row).join("") : `<tr><td class="l" colspan="${NC_STAGES.length+2}"><span class="hint">すべての先が済んでいます。</span></td></tr>`;
+  h+=`</tbody></table></div>`;
+  if(fin.length){
+    h+=`<details class="cl-setup"><summary>すべて済んだ先：${fin.length}社</summary><div class="nc-wrap"><table class="cl-tbl nc-tbl" style="margin-top:6px"><tbody>${fin.map(row).join("")}</tbody></table></div></details>`;
+  }
+  return h+ncSetupHTML(y)+`</div>`;
+}
+function ncSetupHTML(y){
+  const o=ncYearData(y,false);
+  const mem=new Set(o?o.members:[]);
+  const cs=state.clients.filter(c=>c.kind==="client")
+    .sort((a,b)=>String(a.code).localeCompare(String(b.code),"ja",{numeric:true}));
+  const tgt=NC_STAGES.filter(s=>s.target).map(s=>{
+    const v=(o&&o.target[s.k])||ncDefaultTarget(y,s.k);
+    return `<label class="nc-tg"><span>${esc(s.g)}${s.g===s.label?"":"・"+esc(s.short)}</span>
+      <input type="date" class="nc-tg-in" data-st="${s.k}" value="${v}"><span class="hint">法定 ${ncMD(ncLegalDue(y,s.k))}</span></label>`;
+  }).join("");
+  return `<details class="cl-setup"${mem.size?"":" open"}><summary>対象の顧問先（${mem.size}社）・自分の締切・前年の記録の取り込み</summary>
+    <div class="cl-setup-list nc-mem">${cs.map(c=>`<label class="cl-setup-row"><input type="checkbox" class="nc-mem-cb" data-cid="${c.id}"${mem.has(c.id)?" checked":""}>
+      <span class="dot" style="background:${c.color}"></span><span class="code mono">${esc(c.code)}</span><span class="nm">${esc(c.name)}</span></label>`).join("")}</div>
+    <div class="hint" style="margin:10px 2px 4px">自分の締切（${y}年分の全社の既定。先ごとの変更はマスを押して入れます）</div>
+    <div class="nc-tgs">${tgt}</div>
+    <label class="btn-ghost" style="display:block;text-align:center;margin-top:10px;box-sizing:border-box">前年の記録・対象の先を取り込む（JSON）
+      <input type="file" class="nc-imp" accept="application/json,.json" style="display:none"></label>
+  </details>`;
+}
+/* マスの編集。日付・メモ・対象外・その先だけの締切 */
+function ncSaveCell(y,cid,k,v){
+  const o=ncYearData(y,true); const key=cid+"|"+k;
+  const clean={};
+  if(v.d) clean.d=v.d;
+  if(v.m && v.m.trim()) clean.m=v.m.trim();
+  if(v.na && !v.d) clean.na=true;
+  if(Object.keys(clean).length) o.cells[key]=clean; else delete o.cells[key];
+  save();
+}
+function ncSetClientDue(y,cid,k,iso){
+  const o=ncYearData(y,true); const key=cid+"|"+k;
+  if(iso) o.due[key]=iso; else delete o.due[key];
+  save();
+}
+function openNcSheet(y,cid,k){
+  const c=getClient(cid), st=ncStage(k); if(!c||!st) return;
+  const cur=Object.assign({}, ncCell(y,cid,k)||{});
+  const p=ncCell(y-1,cid,k);
+  const o=ncYearData(y,false);
+  const ownDue=o&&o.due[cid+"|"+k]||"";
+  sheetHead.innerHTML=`<button class="back" id="ncBack">‹</button><h2>${esc(st.g)}${st.g===st.label?"":"："+esc(st.label)}</h2>`;
+  document.getElementById("ncBack").onclick=closeSheet;
+  const r=ncCellStatus(y,cid,k);
+  sheetBody.innerHTML=`
+    <div class="ck-cli"><span class="dot" style="background:${c.color}"></span><b>${esc((c.code?c.code+" ":"")+c.name)}</b>
+      <span class="hint">${y}年分</span></div>
+    ${r.gate?`<div class="hint" style="margin:2px 2px 10px;color:var(--shu)">${st.gate==="nc"?"年末調整の4工程（対象外を除く）がまだ済んでいません。":"前の工程がまだ済んでいません。"}</div>`:""}
+    <div class="hint" style="margin:2px 2px 10px">前年：${p?(esc(p.d||(p.na?"対象外":"日付なし"))+(p.m?"　"+esc(p.m):"")):"記録なし"}</div>
+    <div class="field"><label>済んだ日</label>
+      <div style="display:flex;gap:8px"><input type="date" id="ncD" value="${cur.d||""}" style="flex:1">
+      <button class="btn-ghost" id="ncToday" style="flex:0 0 auto;padding:0 12px">今日</button></div></div>
+    <div class="field"><label>メモ（郵送・待ち・預り など）</label><textarea id="ncM" rows="2">${esc(cur.m||"")}</textarea></div>
+    <label class="field" style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="ncNA"${cur.na&&!cur.d?" checked":""}> この先は対象外</label>
+    ${st.target?`<div class="field"><label>自分の締切（この先だけ変える）</label>
+      <input type="date" id="ncDue" value="${ownDue}">
+      <div class="hint">空欄なら全社の既定 ${ncMD((o&&o.target[k])||ncDefaultTarget(y,k))}。法定期限は ${ncLegalDue(y,k)}（休日は翌開庁日・国通法10②）</div></div>`:""}
+    <div class="actions">
+      <button class="btn-fill" id="ncSave">保存</button>
+      <button id="ncClear">空欄に戻す</button>
+    </div>`;
+  document.getElementById("ncToday").onclick=()=>{ document.getElementById("ncD").value=dateKey(new Date()); document.getElementById("ncNA").checked=false; };
+  document.getElementById("ncSave").onclick=()=>{
+    const d=document.getElementById("ncD").value||"";
+    ncSaveCell(y,cid,k,{d, m:document.getElementById("ncM").value, na:document.getElementById("ncNA").checked});
+    const du=document.getElementById("ncDue"); if(du) ncSetClientDue(y,cid,k,du.value||"");
+    closeSheet(); renderAnalysis();
+  };
+  document.getElementById("ncClear").onclick=()=>{
+    ncSaveCell(y,cid,k,{}); const du=document.getElementById("ncDue"); if(du) ncSetClientDue(y,cid,k,"");
+    closeSheet(); renderAnalysis();
+  };
+  openSheet();
+}
+/* 取り込み。{type:"time-tracker-nencho", data:[{year, members:[code…], rows:[{code,st,d,m,na}]}]}
+   ・関与先コードで突き合わせる（先頭の0の有無は問わない）
+   ・すでに入っているマスは上書きしない（この端末の記録を消さない）
+   ・対象の先は足す方向だけ */
+function ncNormCode(s){ return String(s==null?"":s).trim().replace(/^0+(?=\d)/,""); }
+function ncImportData(s){
+  if(!s || s.type!=="time-tracker-nencho" || !Array.isArray(s.data)) return {error:"年調の取り込みファイルではないようです"};
+  const byCode=new Map(state.clients.filter(c=>c.kind==="client").map(c=>[ncNormCode(c.code),c]));
+  const res={cells:0, skipped:0, members:0, unknown:new Set()};
+  for(const blk of s.data){
+    const y=parseInt(blk.year,10); if(!y) continue;
+    const o=ncYearData(y,true);
+    for(const code of (blk.members||[])){
+      const c=byCode.get(ncNormCode(code)); if(!c){ res.unknown.add(String(code)); continue; }
+      if(!o.members.includes(c.id)){ o.members.push(c.id); res.members++; }
+    }
+    for(const r of (blk.rows||[])){
+      const c=byCode.get(ncNormCode(r.code)); if(!c){ res.unknown.add(String(r.code)); continue; }
+      if(!ncStage(r.st)) continue;
+      const key=c.id+"|"+r.st;
+      if(o.cells[key]){ res.skipped++; continue; }
+      const v={}; if(r.d) v.d=r.d; if(r.m) v.m=String(r.m); if(r.na&&!r.d) v.na=true;
+      if(Object.keys(v).length){ o.cells[key]=v; res.cells++; }
+    }
+  }
+  save();
+  res.unknown=[...res.unknown];
+  return res;
+}
+function ncWireBoard(root){
+  const y=ncYearOf(new Date());
+  root.querySelectorAll(".nc-cell").forEach(b=>b.onclick=()=>openNcSheet(y,b.dataset.cid,b.dataset.st));
+  root.querySelectorAll(".nc-mem-cb").forEach(cb=>cb.onchange=()=>{
+    const o=ncYearData(y,true); const id=cb.dataset.cid;
+    if(cb.checked){ if(!o.members.includes(id)) o.members.push(id); }
+    else o.members=o.members.filter(x=>x!==id);          // 外してもマスの記録は消さない（戻せば元どおり）
+    save(); renderAnalysis();
+  });
+  root.querySelectorAll(".nc-tg-in").forEach(inp=>inp.onchange=()=>{
+    const o=ncYearData(y,true);
+    if(inp.value) o.target[inp.dataset.st]=inp.value; else delete o.target[inp.dataset.st];
+    save(); renderAnalysis();
+  });
+  root.querySelectorAll(".nc-imp").forEach(inp=>inp.onchange=(ev)=>{
+    const f=ev.target.files&&ev.target.files[0]; if(!f) return;
+    const rd=new FileReader();
+    rd.onload=()=>{
+      let s; try{ s=JSON.parse(rd.result); }catch(e){ toast("JSONを読めませんでした"); return; }
+      const r=ncImportData(s);
+      if(r.error){ toast(r.error); return; }
+      renderAnalysis();
+      toast(`取り込みました（マス${r.cells}件・対象の先${r.members}件${r.skipped?`・既存のため飛ばした${r.skipped}件`:""}${r.unknown.length?`・コード不明 ${r.unknown.join("・")}`:""}）`);
+    };
+    rd.readAsText(f);
+  });
+}
+
 function monthCellData(year,month){
   // day番号 -> {min,count,byClient:Map(clientId->min)}  … 俯瞰カレンダー用
   const now=Date.now(); const m=new Map();
@@ -2750,6 +3148,7 @@ function renderAnalysis(){
         ${cliRows.length?`<button class="sum-copy" id="anaCopy">コピー</button>`:""}</span>
     </div>
     ${drawClosingBoardHTML()}
+    ${drawNenchoBoardHTML()}
     <div class="ana-main">
       <div class="ana-card ov-card">${drawOverviewHTML(y,mo)}</div>
       <div class="ana-card ana-day-card" id="anaDayCard"></div>
@@ -2800,6 +3199,7 @@ function renderAnalysis(){
     save(); renderAnalysis();
   });
   anaInner.querySelectorAll(".cl-cli").forEach(el=>el.onclick=()=>openClientHistory(el.dataset.cid,"memo"));
+  ncWireBoard(anaInner);
   anaInner.querySelectorAll(".cl-ck").forEach(el=>el.onclick=(ev)=>{ ev.stopPropagation(); openChukanSheet(el.dataset.cid); });
   anaInner.querySelectorAll(".cl-fy-sel").forEach(sel=>sel.onchange=()=>{
     const c=getClient(sel.dataset.cid); const v=parseInt(sel.value,10);
@@ -4435,6 +4835,7 @@ function importData(file){
     if(!s.resaveDays) s.resaveDays={};
     if(!s.filings) s.filings={};
     if(!s.closings) s.closings={};
+    if(!s.nencho || typeof s.nencho!=="object") s.nencho={};
     if(typeof s.lastBackup!=="string") s.lastBackup="";
     state=s; save(); closeSheet(); renderAll(); toast("読み込みました");
   };
@@ -4599,8 +5000,7 @@ window.addEventListener("resize",syncHeaderH);
 probePWA();
 renderAll();
 scrollToRelevant();
-if(!checkStaleRunning()) autoSaveYesterday();   // 締め忘れが無ければ前日分を自動保存
-autoBackupState();                              // state のバックアップ（1日1回・許可があるときだけ）
+startupSaves(checkStaleRunning());             // 締め忘れが無ければ前日分を自動保存 → state のバックアップ → 失敗していれば起動直後に名指し
 </script>
 </body>
 </html>
