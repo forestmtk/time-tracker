@@ -381,6 +381,8 @@
   .due-body{flex:1 1 auto;display:flex;flex-direction:column;gap:2px;min-width:0}
   .due-cli{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--figure)}
   .due-task{font-size:14px;font-weight:600;color:var(--ink);word-break:break-word}
+  .due-amt{font-family:var(--font-mono);font-size:12px;color:var(--ink-soft)}
+  .due-amt.none{font-family:inherit;font-size:11px;color:var(--figure)}
   .due-date{flex:0 0 auto;font-family:var(--font-mono);font-size:13px;font-weight:700;color:var(--ink-soft)}
   .brief-j{flex:0 0 auto;padding:2px 8px;border-radius:6px;border:1px solid #2B5FA8;background:var(--paper-2);font-size:10.5px;font-weight:700;color:#2B5FA8;cursor:pointer}
   .brief-prev{background:var(--paper);border:1px solid var(--rule);border-radius:9px;padding:8px 11px;margin:0 0 9px}
@@ -961,7 +963,7 @@
 
 /* 公開版が古いままかを、その場で判別するための版数。
    index.html を差し替えるたびに必ず更新すること（日付＋a,b,c…） */
-const APP_VER = "2026-12-10a";
+const APP_VER = "2026-12-12a";
 const STORE_KEY = "timeTracker.v1";
 const VIEW_START_H = 6;    // タイムライン表示開始
 const VIEW_END_H   = 22;   // 表示終了
@@ -3692,11 +3694,13 @@ function drawDueSheet(){
       for(const x of rows){
         const c=getClient(x.clientId); const d=dayFromKey(x.dueISO);
         const dd=`${d.getMonth()+1}/${d.getDate()}`;
+        const amt=chukanAmountText(x.clientId, x);   // 中間の行だけ。金額の引き方はブリーフ・日報と同じ1本（→ 2-17）
         body+=`<div class="due-row" data-cid="${x.clientId}" data-fid="${x.id}">
           <span class="due-box"></span>
           <span class="due-body">
             <span class="due-cli"><span class="dot" style="background:${c.color}"></span>${esc((c.code?c.code+" ":"")+c.name)}</span>
             <span class="due-task">${esc(x.task)}${x.star?` <span class="fl-star">重要</span>`:""}</span>
+            ${amt?`<span class="due-amt${amt==="金額未登録"?" none":""}">${esc(amt)}</span>`:""}
           </span>
           <span class="due-date">${dd}</span></div>`;
       }
