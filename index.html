@@ -79,9 +79,14 @@
   .work{flex:1 1 auto;display:flex;min-height:0}
   .scroll{flex:1 1 auto;overflow-y:auto;overflow-x:hidden;position:relative}
   .side{border-left:1px solid var(--rule);background:var(--paper-2);overflow-y:auto;display:none;min-width:0}
+  .split{display:none}
   @media(min-width:880px){
-    .scroll{flex:0 0 520px}
+    .scroll{flex:0 0 var(--split-w,520px)}
     .side{display:block;flex:1 1 auto}
+    /* 左右の境目。ドラッグで幅を変える（幅は端末ごとに覚える・ダブルクリックで既定に戻す） */
+    .split{display:block;flex:0 0 7px;margin:0 -3px;cursor:col-resize;position:relative;z-index:2;touch-action:none}
+    .split:hover,.split.drag{background:rgba(30,42,56,.10)}
+    body.splitting{cursor:col-resize;user-select:none}
   }
   /* 狭い窓（監査中にFX2の横へ置くなど）では、タイムラインとメモを切り替えて使う。
      既定はメモ側。書けないと置いておく意味がない */
@@ -313,6 +318,8 @@
   .brief-h .notes:hover{background:var(--shu-soft)}
   .brief-row{display:flex;align-items:baseline;gap:8px;padding:3px 0;cursor:pointer;border-radius:5px}
   .brief-row:hover{background:rgba(30,42,56,.05)}
+  .brief-ck{align-self:center;cursor:pointer}
+  .brief-ck:hover{border-color:var(--figure)}
   .brief-k{flex:0 0 auto;font-size:10.5px;font-weight:700;border-radius:4px;padding:1px 5px}
   .brief-k.hold{color:var(--shu);border:1px solid var(--shu)}
   .brief-k.todo{color:var(--ink-soft);border:1px solid var(--rule-strong)}
@@ -922,6 +929,7 @@
       <div class="grid" id="grid"></div>
     </div>
   </div>
+  <div class="split" id="splitBar" role="separator" aria-orientation="vertical" title="ドラッグで左右の幅を変えられます（ダブルクリックで元に戻す）"></div>
   <aside class="side" id="side"></aside>
 </div>
 
@@ -963,7 +971,7 @@
 
 /* 公開版が古いままかを、その場で判別するための版数。
    index.html を差し替えるたびに必ず更新すること（日付＋a,b,c…） */
-const APP_VER = "2026-12-12a";
+const APP_VER = "2026-12-15a";
 const STORE_KEY = "timeTracker.v1";
 const VIEW_START_H = 6;    // タイムライン表示開始
 const VIEW_END_H   = 22;   // 表示終了
@@ -1353,6 +1361,22 @@ function startTracking(clientId,task){
   save();
   selDate=startOfDay(new Date());
   renderAll(); scrollToRelevant();
+  focusEntryMemo(state.entries[state.entries.length-1].id);
+}
+/* 始めた（切り替えた）記録のメモ欄まで右側を送り、カーソルを置く。
+   右側が長いと新しい記録の欄が画面の外に落ち、見えている別の記録に書き込んでしまうため。
+   送りは focus 任せにしない（preventScroll の扱いがブラウザで違う）。
+   狭い画面でタイムライン側を出しているときは、右側が見えていないので何もしない */
+function focusEntryMemo(id){
+  const narrow = typeof window.matchMedia==="function" && window.matchMedia("(max-width:879px)").matches;
+  if(narrow && narrowPane==="log") return;
+  const row=sideEl.querySelector(`.log-row[data-id="${id}"]`); if(!row) return;
+  const ta=row.querySelector(".log-memo");
+  const sr=sideEl.getBoundingClientRect(), rr=row.getBoundingClientRect();
+  if(rr.bottom>sr.bottom) sideEl.scrollTo({top:sideEl.scrollTop+(rr.bottom-sr.bottom)+12});
+  else if(rr.top<sr.top) sideEl.scrollTo({top:Math.max(0,sideEl.scrollTop-(sr.top-rr.top)-12)});
+  if(ta){ try{ ta.focus({preventScroll:true}); }catch(e){ ta.focus(); }
+    const p=ta.value.length; ta.setSelectionRange(p,p); }
 }
 
 /* ============================================================
@@ -1950,7 +1974,7 @@ function renderBrief(){
     .concat(sends.map(x=>({k:"send",label:"提出",text:x.label,ms:x.ms})))   // 戻り待ち＝いちばん先に見たい
     .concat(holds.map(h=>({k:"hold",label:"預り",text:h.label,ms:h.ms})))
     .concat(issues.map(x=>({k:"issue",label:"論点",text:x.label,ms:x.ms})))
-    .concat(todos.map(t=>({k:"todo",label:"未完",text:t.text||"(内容なし)",ms:t.ms})));
+    .concat(todos.map(t=>({k:"todo",label:"未完",text:t.text||"(内容なし)",ms:t.ms,eid:t.entryId,line:t.line})));
 
   const box=document.createElement("div"); box.className="brief";
   const PREV_LINES=3;
@@ -1997,6 +2021,7 @@ function renderBrief(){
       <button class="hist" id="briefHist">履歴</button>
     </div>`+fyHTML+prevHTML+filingHTML(filings, run.clientId)+
     rows.map(r=>`<div class="brief-row" data-ms="${r.ms}">
+      ${r.k==="todo"?`<span class="fl-box brief-ck" data-eid="${esc(String(r.eid))}" data-line="${r.line}" title="完了にする"></span>`:""}
       <span class="brief-k ${r.k}">${r.label}</span>
       <span class="brief-t">${esc(r.text)}</span>
       ${r.k==="issue"?`<button class="brief-j" data-label="${esc(r.text)}">判断</button>`:""}
@@ -2051,6 +2076,15 @@ function renderBrief(){
     if(ta2){ ta2.focus(); const p=ta2.value.length; ta2.setSelectionRange(p,p); autoGrow(ta2); }
     toast("判断を書き込んでください");
   });
+  // 未完はその場で完了にできる（元の記録のメモを - [x] にする）。行のほかの部分は従来どおり日付へ飛ぶ
+  box.querySelectorAll(".brief-ck").forEach(el=>el.onclick=ev=>{
+    ev.stopPropagation();
+    const e=state.entries.find(x=>x.id===el.dataset.eid);
+    if(!e || !toggleTodoEntry(el.dataset.eid, Number(el.dataset.line))) return;
+    // 同じ日の記録なら右側のメモ欄にも出ているので描き直す。別の日ならブリーフだけ
+    if(isSameDay(new Date(e.start),selDate)) renderAll(); else renderBrief();
+    toast("完了にしました（元の記録のメモで戻せます）");
+  });
   box.querySelectorAll(".brief-row").forEach(el=>el.onclick=()=>{
     selDate=startOfDay(new Date(Number(el.dataset.ms))); renderAll(); scrollToRelevant();
   });
@@ -2091,6 +2125,7 @@ function renderSide(){
     const c=getClient(e.clientId); const end=e.end||now; const dur=(end-e.start)/60000;
     const isRun=e.end===null;
     const row=document.createElement("div"); row.className="log-row"+(isRun?" running":"");
+    row.dataset.id=e.id;
     row.innerHTML=`
       <div class="log-top">
         <span class="log-dot" style="background:${c.color}"></span>
@@ -2542,6 +2577,51 @@ document.querySelectorAll("#paneSeg button").forEach(b=>b.onclick=()=>{
 });
 applyPane();
 
+/* 左（タイムライン）と右（メモ）の境目をドラッグで動かす。幅は端末ごとに覚える（localStorage）。
+   幅は .work の CSS 変数 --split-w で渡し、使うのは広い画面の規則だけ。
+   狭い画面の切り替え表示（#paneSeg）の規則には触れない（インラインで flex を書くとそちらを上書きしてしまう） */
+const SPLIT_KEY="timeTracker.splitW", SPLIT_MIN=300, SIDE_MIN=320;
+const workEl=document.querySelector(".work"), splitBar=document.getElementById("splitBar");
+function splitClamp(w){
+  const W=workEl.clientWidth||0;
+  const max=W ? Math.max(SPLIT_MIN, W-SIDE_MIN) : Infinity;
+  return Math.round(Math.min(max, Math.max(SPLIT_MIN, w)));
+}
+function splitSaved(){ let v=NaN; try{ v=parseInt(localStorage.getItem(SPLIT_KEY),10); }catch(e){} return v>0?v:null; }
+function applySplit(){
+  const w=splitSaved();
+  if(w) workEl.style.setProperty("--split-w", splitClamp(w)+"px");
+  else workEl.style.removeProperty("--split-w");
+}
+if(splitBar){
+  let sx=0, sw=0, cur=null;
+  splitBar.addEventListener("pointerdown",ev=>{
+    if(ev.button!==0) return;
+    sx=ev.clientX; sw=scroll.getBoundingClientRect().width; cur=sw;
+    try{ splitBar.setPointerCapture(ev.pointerId); }catch(e){}
+    splitBar.classList.add("drag"); document.body.classList.add("splitting");
+    ev.preventDefault();
+  });
+  splitBar.addEventListener("pointermove",ev=>{
+    if(cur===null) return;
+    cur=splitClamp(sw+(ev.clientX-sx));
+    workEl.style.setProperty("--split-w", cur+"px");
+  });
+  const end=()=>{
+    if(cur===null) return;
+    try{ localStorage.setItem(SPLIT_KEY, String(cur)); }catch(e){}
+    cur=null; splitBar.classList.remove("drag"); document.body.classList.remove("splitting");
+  };
+  splitBar.addEventListener("pointerup",end);
+  splitBar.addEventListener("pointercancel",end);
+  splitBar.addEventListener("dblclick",()=>{
+    try{ localStorage.removeItem(SPLIT_KEY); }catch(e){}
+    applySplit(); toast("左右の幅を元に戻しました");
+  });
+}
+applySplit();
+window.addEventListener("resize",applySplit);   // 窓を狭めて右が潰れないよう、覚えた幅を詰め直す
+
 /* ============================================================
    決算の進捗（毎月まわってくる本業。工数の集計より先に見たいもの）
    ・工程は5つで固定。増やすと押さなくなる
@@ -2963,6 +3043,9 @@ function drawNenchoBoardHTML(base){
   }
   return h+ncSetupHTML(y)+`</div>`;
 }
+/* 「対象の顧問先・自分の締切・前年の記録の取り込み」を開いているか。
+   null＝まだ触っていない（対象0社のときだけ開く）。チェック・締切・取り込みのあとも開いたままにする */
+let ncSetupOpen=null;
 function ncSetupHTML(y){
   const o=ncYearData(y,false);
   const mem=new Set(o?o.members:[]);
@@ -2973,7 +3056,8 @@ function ncSetupHTML(y){
     return `<label class="nc-tg"><span>${esc(s.g)}${s.g===s.label?"":"・"+esc(s.short)}</span>
       <input type="date" class="nc-tg-in" data-st="${s.k}" value="${v}"><span class="hint">法定 ${ncMD(ncLegalDue(y,s.k))}</span></label>`;
   }).join("");
-  return `<details class="cl-setup"${mem.size?"":" open"}><summary>対象の顧問先（${mem.size}社）・自分の締切・前年の記録の取り込み</summary>
+  const open = ncSetupOpen===null ? !mem.size : ncSetupOpen;
+  return `<details class="cl-setup nc-setup"${open?" open":""}><summary>対象の顧問先（${mem.size}社）・自分の締切・前年の記録の取り込み</summary>
     <div class="cl-setup-list nc-mem">${cs.map(c=>`<label class="cl-setup-row"><input type="checkbox" class="nc-mem-cb" data-cid="${c.id}"${mem.has(c.id)?" checked":""}>
       <span class="dot" style="background:${c.color}"></span><span class="code mono">${esc(c.code)}</span><span class="nm">${esc(c.name)}</span></label>`).join("")}</div>
     <div class="hint" style="margin:10px 2px 4px">自分の締切（${y}年分の全社の既定。先ごとの変更はマスを押して入れます）</div>
@@ -3039,16 +3123,19 @@ function openNcSheet(y,cid,k){
 /* 取り込み。{type:"time-tracker-nencho", data:[{year, members:[code…], rows:[{code,st,d,m,na}]}]}
    ・関与先コードで突き合わせる（先頭の0の有無は問わない）
    ・すでに入っているマスは上書きしない（この端末の記録を消さない）
-   ・対象の先は足す方向だけ */
+   ・対象の先は、その年分にまだ1社も選んでいないときだけ取り込む
+     （選び終えたあとで読み込むと、外した先が戻ってしまうため。マスは取り込む） */
 function ncNormCode(s){ return String(s==null?"":s).trim().replace(/^0+(?=\d)/,""); }
 function ncImportData(s){
   if(!s || s.type!=="time-tracker-nencho" || !Array.isArray(s.data)) return {error:"年調の取り込みファイルではないようです"};
   const byCode=new Map(state.clients.filter(c=>c.kind==="client").map(c=>[ncNormCode(c.code),c]));
-  const res={cells:0, skipped:0, members:0, unknown:new Set()};
+  const res={cells:0, skipped:0, members:0, membersKept:false, unknown:new Set()};
   for(const blk of s.data){
     const y=parseInt(blk.year,10); if(!y) continue;
     const o=ncYearData(y,true);
-    for(const code of (blk.members||[])){
+    const keepMembers=o.members.length>0;
+    if(keepMembers && (blk.members||[]).length) res.membersKept=true;
+    if(!keepMembers) for(const code of (blk.members||[])){
       const c=byCode.get(ncNormCode(code)); if(!c){ res.unknown.add(String(code)); continue; }
       if(!o.members.includes(c.id)){ o.members.push(c.id); res.members++; }
     }
@@ -3072,13 +3159,18 @@ function ncWireBoard(root){
     const o=ncYearData(y,true); const id=cb.dataset.cid;
     if(cb.checked){ if(!o.members.includes(id)) o.members.push(id); }
     else o.members=o.members.filter(x=>x!==id);          // 外してもマスの記録は消さない（戻せば元どおり）
-    save(); renderAnalysis();
+    ncSetupOpen=true; save(); renderAnalysis();
   });
   root.querySelectorAll(".nc-tg-in").forEach(inp=>inp.onchange=()=>{
-    const o=ncYearData(y,true);
-    if(inp.value) o.target[inp.dataset.st]=inp.value; else delete o.target[inp.dataset.st];
-    save(); renderAnalysis();
+    const o=ncYearData(y,true); const k=inp.dataset.st, s=ncStage(k);
+    if(inp.value) o.target[k]=inp.value; else delete o.target[k];
+    ncSetupOpen=true; save(); renderAnalysis();
+    const nm=s ? s.g+(s.g===s.label?"":"・"+s.short) : k;
+    toast(inp.value ? `${nm}の締切を ${ncMD(inp.value)} にしました（全社）`
+                    : `${nm}の締切を既定の ${ncMD(ncDefaultTarget(y,k))} に戻しました（全社）`);
   });
+  const det=root.querySelector("details.nc-setup");
+  if(det) det.addEventListener("toggle",()=>{ ncSetupOpen=det.open; });
   root.querySelectorAll(".nc-imp").forEach(inp=>inp.onchange=(ev)=>{
     const f=ev.target.files&&ev.target.files[0]; if(!f) return;
     const rd=new FileReader();
@@ -3086,8 +3178,8 @@ function ncWireBoard(root){
       let s; try{ s=JSON.parse(rd.result); }catch(e){ toast("JSONを読めませんでした"); return; }
       const r=ncImportData(s);
       if(r.error){ toast(r.error); return; }
-      renderAnalysis();
-      toast(`取り込みました（マス${r.cells}件・対象の先${r.members}件${r.skipped?`・既存のため飛ばした${r.skipped}件`:""}${r.unknown.length?`・コード不明 ${r.unknown.join("・")}`:""}）`);
+      ncSetupOpen=true; renderAnalysis();
+      toast(`取り込みました（マス${r.cells}件・${r.membersKept?"対象の先は変えていません":`対象の先${r.members}件`}${r.skipped?`・既存のため飛ばした${r.skipped}件`:""}${r.unknown.length?`・コード不明 ${r.unknown.join("・")}`:""}）`);
     };
     rd.readAsText(f);
   });
